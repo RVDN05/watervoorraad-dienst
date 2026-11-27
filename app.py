@@ -10,7 +10,8 @@ Situatie (alles verzonnen):
 - Regen komt uit een zelf gegenereerd (fictief) weerbericht: per dag droog, buiig of
   regenachtig, per uur een neerslagkans en mm. Kasdek 10.000 m2: 1 mm = 10 m3 naar het bassin.
 
-De simulatie loopt versneld: standaard 1 echte minuut = 1 simulatie-uur (SIM_SNELHEID=60).
+Elke 5 seconden komt er een nieuwe meting binnen (achtergrondthread); de simulatie loopt
+versneld: 1 echte minuut = 1 simulatie-uur (SIM_SNELHEID=60).
 
 Cursusregels: alleen nepdata, leest geen bestanden, geen geheimen,
 berichten worden alleen gelezen en beantwoord, nooit uitgevoerd.
@@ -38,6 +39,7 @@ MAX_INHAAL_MIN = 2 * 24 * 60  # na lange stilte niet meer dan 2 simulatiedagen i
 MAX_BERICHT_BYTES = 4096
 MAX_TEKST = 500
 MAX_GEVEN_LITER = 10000
+MEET_INTERVAL = 5  # elke 5 echte seconden een nieuwe meting (= 5 simulatieminuten)
 
 # Vaste (verzonnen) installatiegegevens
 BASSIN_CAP_M3 = 600.0
@@ -286,6 +288,7 @@ class Simulatie:
             "nepdata": True,
             "tijdstip": nu_iso(),
             "simulatie_tijd": self.sim_tijd.isoformat(timespec="minutes"),
+            **self.meting(),
             "weer": self.weer(),
             "bassin": self.bassin(),
             "silo": self.silo(),
@@ -294,7 +297,34 @@ class Simulatie:
         }
 
 
+    # ---- metingen: elke MEET_INTERVAL seconden een nieuwe meting ----
+    def nieuwe_meting(self):
+        self.bijwerken()
+        self.meting_nr = getattr(self, "meting_nr", 0) + 1
+        self.meetmoment = nu_iso()
+        self.meet_mono = time.monotonic()
+
+    def meting(self):
+        over = MEET_INTERVAL - (time.monotonic() - getattr(self, "meet_mono", time.monotonic()))
+        return {
+            "meting_nr": getattr(self, "meting_nr", 0),
+            "meetmoment": getattr(self, "meetmoment", None),
+            "interval_seconden": MEET_INTERVAL,
+            "volgende_meting_over_seconden": max(0, round(over, 1)),
+        }
+
+
 SIM = Simulatie()
+
+
+def meetlus():
+    """Achtergrondthread: precies elke MEET_INTERVAL seconden een nieuwe (fictieve) meting."""
+    volgende = time.monotonic()
+    while True:
+        with _lock:
+            SIM.nieuwe_meting()
+        volgende += MEET_INTERVAL
+        time.sleep(max(0.0, volgende - time.monotonic()))
 
 
 def schoon(waarde, maxlen):
@@ -355,12 +385,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         pad = urlparse(self.path).path.rstrip("/") or "/"
         with _lock:
-            SIM.bijwerken()
             if pad == "/":
                 body = {
                     "groep": GROEP,
                     "omschrijving": "Gesimuleerde watervoorraad van een fictief tuinbouwbedrijf (nepdata)",
                     "simulatie_snelheid": f"1 echte minuut = {SIM_SNELHEID:g} simulatieminuten",
+                    "nieuwe_meting": f"elke {MEET_INTERVAL} seconden",
                     "endpoints": {
                         "GET /data": "alles: weer, bassin, silo, osmose, meldingen",
                         "GET /bassin": "watermeter regenwaterbassin + instelbare grenzen",
@@ -404,6 +434,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = {"groep": GROEP, "aantal": len(_berichten), "berichten": list(_berichten)}
             else:
                 return self._stuur(404, {"fout": "onbekend adres", "zie": "/"})
+            if pad in ("/bassin", "/silo", "/osmose", "/weerbericht", "/meldingen", "/status"):
+                body = {**body, **SIM.meting()}
         self._stuur(200, body)
 
     def do_POST(self):
@@ -416,7 +448,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._stuur(400, {"fout": str(e)})
 
         with _lock:
-            SIM.bijwerken()
             if pad == "/water-geven":
                 liter = inhoud.get("liter")
                 if liter is None and isinstance(inhoud.get("m3"), (int, float)):
@@ -470,4 +501,5 @@ if __name__ == "__main__":
     poort = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("HOST", "0.0.0.0" if "PORT" in os.environ else "127.0.0.1")
     print(f"Watervoorraad-dienst draait op http://{host}:{poort}")
+    threading.Thread(target=meetlus, daemon=True).start()
     ThreadingHTTPServer((host, poort), Handler).serve_forever()

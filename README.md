@@ -13,7 +13,9 @@ Berichten worden alleen gelezen en beantwoord, nooit uitgevoerd.
 - De kas giet uit de silo (overdag ± 2,6 m3/uur, 's nachts ± 0,4).
 - **Regen uit een fictief weerbericht** (zelf gegenereerd): elke dag is droog, buiig of regenachtig;
   per uur een neerslagkans en verwachte mm. Het kasdek (10.000 m2) vangt de regen op: 1 mm = 10 m3 naar het bassin.
-- Versneld: 1 echte minuut = 1 simulatie-uur (`SIM_SNELHEID=60`).
+- **Elke 5 seconden een nieuwe meting** (= 5 simulatieminuten; 1 echte minuut = 1 simulatie-uur).
+  Elk antwoord bevat `meting_nr`, `meetmoment`, `interval_seconden` en `volgende_meting_over_seconden`,
+  zodat een verzamelapp weet wanneer hij weer moet ophalen.
 
 ## Starten
 
