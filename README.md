@@ -6,7 +6,7 @@ Berichten worden alleen gelezen en beantwoord, nooit uitgevoerd.
 
 ## Situatie
 
-- **Regenwaterbassin** (600 m3) met watermeter. Melding "te laag" / "te hoog"; grenzen instelbaar (standaard 25% en 90%).
+- **Regenwaterbassin** (1500 m3) met watermeter. Melding "te laag" / "te hoog"; grenzen instelbaar (standaard 25% en 90%).
 - **Voorraadsilo osmosewater** (60 m3): stand in m3 en %. Melding laag bij 20%, hoog/vol bij 80%.
 - **Osmose-installatie**: pompt bassinwater door de osmose naar de silo (4000 liter/uur, rendement 75%).
   Pomp **uit** bij een volle silo (80%), weer **aan** onder 70% (aanname). Stopt ook als het bassin onder 5% komt.
@@ -34,6 +34,8 @@ Status: `GET /koppelingen`. Adressen zijn in te stellen met omgevingsvariabelen 
 Weertomaat heeft data van 1 jan 2026 tot een week vooruit; loopt de simulatie verder, dan speelt hij het jaar opnieuw af.
 Zakt het bassin onder 15%, dan vult de **suppletie** (leidingwater, 8 m3/uur) bij tot 30%.
 
+Bij het starten worden de afgelopen 7 dagen voorgesimuleerd (`VOORSIM_DAGEN`), met het weer van Weertomaat en de actuele waarden van de andere groepen, zodat het dashboard meteen meerdere dagen toont.
+
 ## Starten
 
 ```
@@ -58,7 +60,8 @@ Let op: een gratis Render-dienst slaapt na ±15 minuten zonder bezoek. De eerste
 | Methode | Adres           | Wat |
 |---------|-----------------|-----|
 | GET     | `/` of `/dashboard` | **visueel dashboard** in de browser (apps krijgen op `/` gewoon JSON; `/?format=json` forceert JSON) |
-| GET     | `/historie`     | laatste 288 metingen (24 simulatie-uren) voor grafieken |
+| GET     | `/historie`     | laatste 288 metingen (24 simulatie-uren) + uurwaarden van 14 dagen |
+| GET     | `/dagoverzicht` | per dag: regen, gift, osmosewater, suppletie, nevel, stroom, min/max bassin en silo |
 | GET     | `/data`         | alles: weer, bassin, silo, osmose, meldingen |
 | GET     | `/bassin`       | watermeter bassin + grenzen + melding |
 | GET     | `/silo`         | silo in m3 en %, melding laag/hoog |

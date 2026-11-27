@@ -28,6 +28,7 @@ Starten:  python app.py   (poort 8000, of de PORT-variabele van Render)
 
 import json
 import os
+import re
 import random
 import threading
 import time
@@ -58,7 +59,7 @@ MAX_TEKST = 500
 MAX_GEVEN_LITER = 10000
 
 # Vaste (verzonnen) installatiegegevens
-BASSIN_CAP_M3 = 600.0
+BASSIN_CAP_M3 = 1500.0
 BASSIN_DIEPTE_CM = 300
 SILO_CAP_M3 = 60.0
 SILO_LAAG = 20.0
@@ -102,12 +103,16 @@ KOPPEL_TIMEOUT = 8
 KOPPEL_MAX_BYTES = 1_000_000
 KOPPEL_GELDIG = {"energie": 180, "plaag": 180, "watergift": 900, "groep6": 120, "klimaat": 3600}  # daarna reserve
 G6_STATUS = {"laag", "normaal", "hoog", "vol", "te laag", "te hoog", "kritiek", "leeg"}
+NAAM_RE = re.compile(r"^[a-z_]{1,30}$")  # alleen eenvoudige namen (bv. witte_vlieg) uit andere diensten
 G6_POMP = {"aan", "uit", "storing"}
 
 _lock = threading.RLock()
 _berichten = deque(maxlen=50)
 _gebeurtenissen = deque(maxlen=100)
 _historie = deque(maxlen=288)  # 24 simulatie-uren bij 5 minuten per meting
+_uurhistorie = deque(maxlen=24 * 14)  # 14 simulatiedagen, 1 punt per uur
+_daghistorie = deque(maxlen=30)  # samenvatting per simulatiedag
+VOORSIM_DAGEN = int(os.environ.get("VOORSIM_DAGEN", "7"))
 
 
 def nu_dt():
@@ -212,7 +217,7 @@ class Koppelingen:
                     vorst = w["niveau"]
             with _lock:
                 self.weer_dagen[wd] = {"uren": uren, "vorst": vorst}
-                for oud in sorted(self.weer_dagen)[:-6]:
+                for oud in sorted(self.weer_dagen)[:-12]:
                     del self.weer_dagen[oud]
                 self._registreer("weer", True, waarden={
                     "laatste_datum": wd.isoformat(), "neerslag_dag_mm": round(sum(m for _, m in uren.values()), 1),
@@ -245,9 +250,23 @@ class Koppelingen:
             risico = getal(d.get("risicoscore"), 0, 100)
             if rv is None or risico is None:
                 raise ValueError("geen RV of risicoscore")
-            alarm = bool(d.get("alarm")) and not isinstance(d.get("alarm"), (dict, list))
+            ruw_alarm = d.get("alarm")
+            alarm = bool(ruw_alarm)  # null/false = geen alarm; een object of true = alarm
+            alarm_plaag = None
+            if isinstance(ruw_alarm, dict) and isinstance(ruw_alarm.get("plaag"), str) and NAAM_RE.match(ruw_alarm["plaag"]):
+                alarm_plaag = ruw_alarm["plaag"]
+            vangsten = {}
+            v = d.get("vangsten_per_vangplaat")
+            if isinstance(v, dict):
+                for naam, aantal in list(v.items())[:12]:
+                    a = getal(aantal, 0, 100000)
+                    if isinstance(naam, str) and NAAM_RE.match(naam) and a is not None:
+                        vangsten[naam] = a
             with _lock:
-                self._registreer("plaag", True, waarden={"rv_procent": rv, "risicoscore": risico, "alarm": alarm})
+                self._registreer("plaag", True, waarden={
+                    "rv_procent": rv, "risicoscore": risico, "alarm": alarm, "alarm_plaag": alarm_plaag,
+                    "vangsten_per_vangplaat": vangsten,
+                    "kastemperatuur_c": getal(weer.get("temperatuur_c"), -20, 60)})
         except Exception as e:
             with _lock:
                 self._registreer("plaag", False, type(e).__name__)
@@ -363,6 +382,20 @@ class Koppelingen:
                     functie()
             time.sleep(2)
 
+    def voor_start(self, vandaag, dagen):
+        """Eenmalig voor de voorsimulatie: actuele waarden + het weer van de afgelopen dagen ophalen."""
+        for naam, functie in (("energie", self._haal_energie), ("plaag", self._haal_plaag),
+                              ("watergift", self._haal_watergift), ("groep6", self._haal_groep6),
+                              ("klimaat", self._haal_klimaat)):
+            if self.staat[naam]["aan"]:
+                functie()
+                self.volgende[naam] = time.monotonic() + KOPPEL_INTERVAL[naam]
+        if self.staat["weer"]["aan"]:
+            for i in range(dagen, -2, -1):
+                self._haal_weerdag(self.weer_datum(vandaag - timedelta(days=i)))
+                if self.staat["weer"]["gelukt"] == 0:
+                    break  # Weertomaat onbereikbaar: eigen weerbericht gebruiken
+
     def overzicht(self):
         uit = {}
         for naam, s in self.staat.items():
@@ -398,7 +431,7 @@ class Simulatie:
         self.start_echt = time.monotonic()
         self.sim_tijd = nu_dt().replace(second=0, microsecond=0, tzinfo=None)
         self.gesimuleerd_min = 0
-        self.bassin_m3 = 330.0
+        self.bassin_m3 = 1050.0
         self.bassin_min = 25.0
         self.bassin_max = 90.0
         self.silo_m3 = 36.0
@@ -424,6 +457,8 @@ class Simulatie:
         self.gift_vandaag_m3 = 0.0
         self.vorige_meldingen = set()
         self.extern_gegeven_liter = 0.0
+        self.regen_mm_vandaag = 0.0
+        self.extremen = None
         self.meting_nr = 0
         self.meetmoment = None
         self.meet_mono = time.monotonic()
@@ -524,11 +559,19 @@ class Simulatie:
         vorige_dag = self.sim_tijd.date()
         self.sim_tijd += timedelta(minutes=minuten)
         if self.sim_tijd.date() != vorige_dag:
+            _daghistorie.append(self.dagsamenvatting(vorige_dag))
             self.liter_vandaag = self.kwh_vandaag = self.kosten_vandaag = 0.0
             self.suppletie_vandaag = self.nevel_liter_vandaag = self.gift_vandaag_m3 = 0.0
+            self.regen_mm_vandaag = 0.0
+            self.extremen = None
 
         if self.sim_tijd.minute == 0:
+            _uurhistorie.append({"t": self.sim_tijd.isoformat(timespec="minutes"),
+                                 "b": round(self.bassin_m3 / BASSIN_CAP_M3 * 100, 1),
+                                 "s": round(self.silo_m3 / SILO_CAP_M3 * 100, 1),
+                                 "r": self.regen_mm_per_uur, "p": 1 if self.pomp_aan else 0})
             self._regen_voor_dit_uur()
+        self.regen_mm_vandaag += self.regen_mm_per_uur * uur
 
         # Regen naar het bassin, met overloop
         self.bassin_m3 += self.regen_m3_per_uur * uur
@@ -617,7 +660,41 @@ class Simulatie:
             self.silo_m3 -= liter / 1000
             self.nevel_liter_vandaag += liter
 
+        b = self.bassin_m3 / BASSIN_CAP_M3 * 100
+        si = self.silo_m3 / SILO_CAP_M3 * 100
+        e = self.extremen
+        self.extremen = [b, b, si, si] if e is None else [min(e[0], b), max(e[1], b), min(e[2], si), max(e[3], si)]
         self.controleer_meldingen()
+
+    def dagsamenvatting(self, datum, lopend=False):
+        e = self.extremen or [0, 0, 0, 0]
+        return {"datum": datum.isoformat(), "lopend": lopend,
+                "regen_mm": round(self.regen_mm_vandaag, 1),
+                "regen_naar_bassin_m3": round(self.regen_mm_vandaag * DAK_M2 / 1000, 1),
+                "gift_m3": round(self.gift_vandaag_m3, 1),
+                "osmosewater_m3": round(self.liter_vandaag / 1000, 1),
+                "suppletie_m3": round(self.suppletie_vandaag, 1),
+                "nevel_liter": round(self.nevel_liter_vandaag),
+                "stroom_kwh": round(self.kwh_vandaag, 1),
+                "stroomkosten_eur": round(self.kosten_vandaag, 2),
+                "bassin_min_procent": round(e[0], 1), "bassin_max_procent": round(e[1], 1),
+                "silo_min_procent": round(e[2], 1), "silo_max_procent": round(e[3], 1)}
+
+    def voorsimuleren(self, dagen):
+        """Speel de afgelopen dagen alvast na, zodat er meteen geschiedenis is (eigen reserve-data)."""
+        if dagen <= 0:
+            return
+        self.sim_tijd -= timedelta(days=dagen)
+        for i in range(dagen * 1440):
+            self._stap(1)
+            if i % 5 == 4 and i >= dagen * 1440 - 288 * 5:
+                _historie.append({"t": self.sim_tijd.isoformat(timespec="minutes"),
+                                  "b": round(self.bassin_m3 / BASSIN_CAP_M3 * 100, 1),
+                                  "s": round(self.silo_m3 / SILO_CAP_M3 * 100, 1),
+                                  "r": self.regen_mm_per_uur, "p": 1 if self.pomp_aan else 0})
+        self._log(f"Simulatie gestart: de afgelopen {dagen} dagen zijn voorgesimuleerd")
+        self.start_echt = time.monotonic()
+        self.gesimuleerd_min = 0
 
     def kas_rv(self):
         k = KOP.kasklimaat(self.sim_tijd)
@@ -761,6 +838,7 @@ class Simulatie:
             "silo": self.silo(),
             "osmose": self.osmose(),
             "nevel": self.nevel(),
+            "plaagdetectie": ({"bron": "Groep 5 - Plaagdetectie", **KOP.staat["plaag"]["waarden"]} if KOP.vers("plaag") else None),
             "meldingen": self.meldingen(),
             "kasklimaat": ({"bron": "Dienst 2 - Klimaatsensoren", "uur": self.sim_tijd.hour, **KOP.kasklimaat(self.sim_tijd)}
                            if KOP.kasklimaat(self.sim_tijd) else None),
@@ -887,7 +965,8 @@ class Handler(BaseHTTPRequestHandler):
                     "nieuwe_meting": f"elke {MEET_INTERVAL} seconden",
                     "endpoints": {
                         "GET /dashboard": "visueel dashboard (ook op / in een browser)",
-                        "GET /historie": "laatste 288 metingen (24 simulatie-uren) voor grafieken",
+                        "GET /historie": "laatste 288 metingen (24 simulatie-uren) + uurwaarden van 14 dagen",
+                        "GET /dagoverzicht": "samenvatting per dag: regen, gift, osmose, suppletie, stroom, min/max",
                         "GET /data": "alles: weer, bassin, silo, osmose, nevel, meldingen",
                         "GET /bassin": "watermeter regenwaterbassin + instelbare grenzen + suppletie",
                         "GET /silo": "voorraadsilo osmosewater (m3 en %)",
@@ -919,7 +998,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = {"groep": GROEP, "simulatie_tijd": simtijd, "nu": SIM.weer(), **SIM.weerbericht()}
             elif pad == "/historie":
                 body = {"groep": GROEP, "uitleg": "t = simulatietijd, b = bassin %, s = silo %, r = regen mm/u, p = pomp aan (1) of uit (0)",
-                        "aantal": len(_historie), "metingen": list(_historie)}
+                        "aantal": len(_historie), "metingen": list(_historie),
+                        "uren": list(_uurhistorie)}
+            elif pad == "/dagoverzicht":
+                body = {"groep": GROEP, "uitleg": "samenvatting per simulatiedag; de laatste regel is vandaag (lopend)",
+                        "dagen": list(_daghistorie) + [SIM.dagsamenvatting(SIM.sim_tijd.date(), lopend=True)]}
             elif pad == "/groep6":
                 g6 = KOP.groep6()
                 body = {"groep": GROEP, "groep6_waterdienst": g6,
@@ -1019,6 +1102,10 @@ if __name__ == "__main__":
     host = os.environ.get("HOST", "0.0.0.0" if "PORT" in os.environ else "127.0.0.1")
     print(f"Watervoorraad-dienst draait op http://{host}:{poort}")
     print("Koppelingen:", {k: (v or "uit") for k, v in KOPPEL_URLS.items()})
+    t0 = time.monotonic()
+    KOP.voor_start(SIM.sim_tijd.date(), VOORSIM_DAGEN)
+    SIM.voorsimuleren(VOORSIM_DAGEN)
+    print(f"Voorsimulatie {VOORSIM_DAGEN} dagen klaar in {time.monotonic() - t0:.1f} s")
     threading.Thread(target=meetlus, daemon=True).start()
     threading.Thread(target=KOP.lus, args=(SIM,), daemon=True).start()
     ThreadingHTTPServer((host, poort), Handler).serve_forever()

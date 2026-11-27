@@ -56,9 +56,9 @@ h1 { margin: 2px 0 0; font-size: 32px; letter-spacing: -.02em; line-height: 1.1;
 
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(12, 1fr); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow); min-width: 0; }
-.c4 { grid-column: span 4; } .c5 { grid-column: span 5; } .c7 { grid-column: span 7; } .c6 { grid-column: span 6; } .c12 { grid-column: span 12; }
-@media (max-width: 980px) { .c4, .c5, .c7, .c6 { grid-column: span 6; } }
-@media (max-width: 680px) { .c4, .c5, .c7, .c6 { grid-column: span 12; } h1 { font-size: 26px; } .live { text-align: left; } .aftel { margin-left: 0; } }
+.c4 { grid-column: span 4; } .c8 { grid-column: span 8; } .c5 { grid-column: span 5; } .c7 { grid-column: span 7; } .c6 { grid-column: span 6; } .c12 { grid-column: span 12; }
+@media (max-width: 980px) { .c4, .c5, .c7, .c6 { grid-column: span 6; } .c8 { grid-column: span 12; } }
+@media (max-width: 680px) { .c4, .c5, .c7, .c6, .c8 { grid-column: span 12; } h1 { font-size: 26px; } .live { text-align: left; } .aftel { margin-left: 0; } }
 .card h2 { margin: 0 0 2px; font-size: 15px; font-weight: 650; }
 .card .bron { font-size: 12px; color: var(--text-3); margin-bottom: 12px; }
 
@@ -117,6 +117,17 @@ footer { margin-top: 20px; font-size: 13px; color: var(--text-2); }
 footer a { color: var(--water); text-decoration: none; margin-right: 12px; }
 footer a:hover { text-decoration: underline; }
 .leeg { color: var(--text-3); font-size: 13px; }
+.kaartkop { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.knoppen { display: inline-flex; background: var(--surface-2); border-radius: 8px; padding: 2px; }
+.knoppen button { border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.knoppen button[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.tabel { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.tabel th { text-align: right; font-weight: 600; color: var(--text-2); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tabel td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tabel th:first-child, .tabel td:first-child { text-align: left; }
+.tabel tr.lopend td { color: var(--text-2); font-style: italic; }
+.tabel .mini { display: inline-block; height: 6px; border-radius: 3px; background: var(--water); vertical-align: middle; margin-right: 6px; opacity: .8; }
+.scroll { overflow-x: auto; }
 </style>
 </head>
 <body>
@@ -151,7 +162,8 @@ footer a:hover { text-decoration: underline; }
     </section>
 
     <section class="card c7">
-      <h2>Verloop bassin en silo</h2><div class="bron">laatste 24 simulatie-uren · vulgraad in %</div>
+      <div class="kaartkop"><div><h2>Verloop bassin en silo</h2><div class="bron" id="verloop-bron">laatste 24 simulatie-uren · vulgraad in %</div></div>
+        <div class="knoppen" role="group" aria-label="periode"><button data-b="1" aria-pressed="true">24 uur</button><button data-b="3" aria-pressed="false">3 dagen</button><button data-b="7" aria-pressed="false">7 dagen</button><button data-b="14" aria-pressed="false">14 dagen</button></div></div>
       <div class="legenda"><span><i style="background:var(--s1)"></i>Bassin</span><span><i style="background:var(--s2)"></i>Silo</span></div>
       <div class="chart" id="verloop"><div class="tip" id="verloop-tip"></div></div>
     </section>
@@ -166,6 +178,10 @@ footer a:hover { text-decoration: underline; }
       <div class="tegels" id="klimaat"></div>
     </section>
     <section class="card c4">
+      <h2>Plaagdetectie</h2><div class="bron">groep 5 · vangsten per vangplaat en risicoscore</div>
+      <div id="plaag"></div>
+    </section>
+    <section class="card c4">
       <h2>Nevelinstallatie</h2><div class="bron" id="nevel-bron">plaagdetectie</div>
       <div id="nevel"></div>
     </section>
@@ -174,9 +190,14 @@ footer a:hover { text-decoration: underline; }
       <div class="verg" id="groep6"></div>
     </section>
 
-    <section class="card c12">
+    <section class="card c8">
       <h2>Koppelingen</h2><div class="bron">data van de andere groepen · alleen getallen worden overgenomen, met een eigen reserve bij uitval</div>
       <div class="koppel" id="koppelingen"></div>
+    </section>
+
+    <section class="card c12">
+      <h2>Dagoverzicht</h2><div class="bron">per simulatiedag · de bovenste regel is vandaag (loopt nog)</div>
+      <div class="scroll"><table class="tabel" id="dagen"></table></div>
     </section>
 
     <section class="card c12">
@@ -188,7 +209,7 @@ footer a:hover { text-decoration: underline; }
   <footer>
     Voor verzamelapps (JSON):
     <a href="/data">/data</a><a href="/status">/status</a><a href="/koppelingen">/koppelingen</a>
-    <a href="/weerbericht">/weerbericht</a><a href="/meldingen">/meldingen</a><a href="/historie">/historie</a><a href="/?format=json">overzicht</a>
+    <a href="/weerbericht">/weerbericht</a><a href="/meldingen">/meldingen</a><a href="/historie">/historie</a><a href="/dagoverzicht">/dagoverzicht</a><a href="/?format=json">overzicht</a>
   </footer>
 </main>
 
@@ -230,20 +251,28 @@ function tank(pct, lijnen) {
 }
 
 // ---------- verloop (lijngrafiek, 2 reeksen, 1 as) ----------
-let historie = [];
+let historie = [], uurHistorie = [], bereik = 1;
+const DAG = (iso) => new Date(iso.slice(0, 10) + "T12:00:00").toLocaleDateString("nl-NL", { weekday: "short", day: "numeric" });
 function tekenVerloop() {
   const el = $("verloop"), tip = $("verloop-tip");
+  const data = bereik === 1 ? historie : uurHistorie.slice(-bereik * 24);
+  $("verloop-bron").textContent = (bereik === 1 ? "laatste 24 simulatie-uren" : `laatste ${bereik} simulatiedagen (per uur)`) + " · vulgraad in %";
   el.querySelector("svg")?.remove();
-  if (historie.length < 2) { if (!el.querySelector(".leeg")) el.insertAdjacentHTML("beforeend", `<div class="leeg">Nog te weinig metingen…</div>`); return; }
+  if (data.length < 2) { if (!el.querySelector(".leeg")) el.insertAdjacentHTML("beforeend", `<div class="leeg">Nog te weinig metingen…</div>`); return; }
   el.querySelector(".leeg")?.remove();
   const W = Math.max(280, el.clientWidth), H = 220, L = 34, R = 50, T = 8, B = 22;
-  const n = historie.length, sx = (i) => L + (W - L - R) * i / (n - 1), sy = (v) => T + (H - T - B) * (1 - v / 100);
-  const pad = (k) => historie.map((p, i) => `${i ? "L" : "M"}${sx(i).toFixed(1)},${sy(p[k]).toFixed(1)}`).join("");
+  const n = data.length, sx = (i) => L + (W - L - R) * i / (n - 1), sy = (v) => T + (H - T - B) * (1 - v / 100);
+  const pad = (k) => data.map((p, i) => `${i ? "L" : "M"}${sx(i).toFixed(1)},${sy(p[k]).toFixed(1)}`).join("");
   let as = "";
   for (const v of [0, 25, 50, 75, 100]) as += `<line x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end">${v}%</text>`;
-  const stappen = Math.max(1, Math.floor(n / 6));
-  for (let i = 0; i < n; i += stappen) as += `<text x="${sx(i)}" y="${H - 4}" text-anchor="middle">${tijd(historie[i].t)}</text>`;
-  const laatste = historie[n - 1];
+  if (bereik === 1) {
+    const stappen = Math.max(1, Math.floor(n / 6));
+    for (let i = 0; i < n; i += stappen) as += `<text x="${sx(i)}" y="${H - 4}" text-anchor="middle">${tijd(data[i].t)}</text>`;
+  } else {
+    const elke = bereik > 7 ? 2 : 1; let k = 0;
+    data.forEach((p, i) => { if (p.t.slice(11, 13) === "00" && i > 0) { as += `<line x1="${sx(i)}" x2="${sx(i)}" y1="${T}" y2="${H - B}" stroke-dasharray="2 4"/>`; if (k++ % elke === 0) as += `<text x="${sx(i)}" y="${H - 4}" text-anchor="middle">${DAG(p.t)}</text>`; } });
+  }
+  const laatste = data[n - 1];
   const svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="verloop bassin en silo">
     <g class="as">${as}</g>
     <path d="${pad("b")}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round"/>
@@ -260,7 +289,7 @@ function tekenVerloop() {
   raak.addEventListener("mousemove", (e) => {
     const box = s.getBoundingClientRect(), x = (e.clientX - box.left) * W / box.width;
     const i = Math.max(0, Math.min(n - 1, Math.round((x - L) / (W - L - R) * (n - 1))));
-    const p = historie[i];
+    const p = data[i];
     kruis.setAttribute("x1", sx(i)); kruis.setAttribute("x2", sx(i)); kruis.setAttribute("visibility", "visible");
     tip.innerHTML = `${esc(datumTijd(p.t))}<br><span style="color:var(--s1)">●</span> Bassin <b>${nl(p.b)}%</b><br><span style="color:var(--s2)">●</span> Silo <b>${nl(p.s)}%</b>${p.r > 0 ? `<br>Regen <b>${nl(p.r)} mm/u</b>` : ""}`;
     tip.style.display = "block";
@@ -372,6 +401,25 @@ function toon(d, meld, weerbericht, koppel) {
     rij("Plaagrisico", `${nl(nv.plaag_risicoscore, 0)} <span style="color:var(--text-3)">(vanaf ${nv.regeling.en_risicoscore_vanaf})</span>`) +
     rij("Vandaag", `${nl(nv.vandaag_liter, 0)} l osmosewater`);
 
+  // groep 5: plaagdetectie
+  const p = d.plaagdetectie;
+  if (p) {
+    const r = p.risicoscore, rs = r >= 75 ? "critical" : r >= 50 ? "serious" : "good";
+    const vang = Object.entries(p.vangsten_per_vangplaat || {});
+    const maxV = Math.max(1, ...vang.map(([, a]) => a));
+    const mooi = (n) => n.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+    $("plaag").innerHTML =
+      `<div style="display:flex;align-items:baseline;gap:10px;margin-bottom:6px"><div class="hero">${nl(r, 0)}<small>/ 100 risico</small></div></div>` +
+      `<div class="balk" style="height:12px;margin-bottom:4px"><i style="width:${r}%;background:${STATUS[rs][0]}"></i>
+         <span style="position:absolute;left:50%;top:-2px;bottom:-2px;width:2px;background:var(--text-3)" title="nevel vanaf 50"></span></div>` +
+      `<div style="margin:8px 0 10px">${p.alarm ? badge("critical", "Alarm" + (p.alarm_plaag ? ": " + mooi(p.alarm_plaag) : "")) : badge("good", "Geen alarm")}</div>` +
+      (vang.length ? vang.map(([n, a]) => `<div class="kop" style="display:flex;justify-content:space-between;font-size:13px;color:var(--text-2);margin-top:6px"><span>${esc(mooi(n))}</span><b style="color:var(--text)">${nl(a, 0)}</b></div>
+        <div class="balk"><i style="width:${a / maxV * 100}%;background:var(--s1)"></i></div>`).join("") : `<div class="leeg">Geen vangsten doorgegeven.</div>`) +
+      rij("Kas volgens groep 5", `${nl(p.kastemperatuur_c)} °C · RV ${nl(p.rv_procent, 0)}%`);
+  } else {
+    $("plaag").innerHTML = `<div class="leeg">Plaagdetectie (groep 5) niet bereikbaar.</div>`;
+  }
+
   // groep 6
   const g = d.groep6_waterdienst;
   const vbalk = (naam, wij, zij) => `<div><div class="kop"><span>${naam}</span><span>wij <b>${nl(wij)}%</b> · groep 6 <b>${nl(zij)}%</b></span></div>
@@ -408,9 +456,10 @@ async function haal(pad) { const r = await fetch(pad, { headers: { Accept: "appl
 async function ververs() {
   try {
     const metExtra = teller % 6 === 0;  // weerbericht en koppelingen elke 30 s
-    const [d, h, meld, wb, kp] = await Promise.all([haal("/data"), haal("/historie"), haal("/meldingen"),
-      metExtra ? haal("/weerbericht") : null, metExtra ? haal("/koppelingen") : null]);
-    historie = h.metingen || [];
+    const [d, h, meld, wb, kp, dg] = await Promise.all([haal("/data"), haal("/historie"), haal("/meldingen"),
+      metExtra ? haal("/weerbericht") : null, metExtra ? haal("/koppelingen") : null, metExtra ? haal("/dagoverzicht") : null]);
+    historie = h.metingen || []; uurHistorie = h.uren || [];
+    if (dg) tekenDagen(dg.dagen || []);
     toon(d, meld, wb, kp);
     tekenVerloop();
     $("dot").className = "dot"; void $("dot").offsetWidth; $("dot").className = "dot puls";
@@ -424,6 +473,22 @@ async function ververs() {
   setTimeout(ververs, Math.max(300, volgende - Date.now()));
 }
 setInterval(() => { const rest = Math.max(0, volgende - Date.now()); $("aftel").style.width = (100 - rest / 50) + "%"; }, 100);
+function tekenDagen(dagen) {
+  const rijen = dagen.slice().reverse();
+  const maxR = Math.max(1, ...rijen.map((x) => x.regen_mm)), maxG = Math.max(1, ...rijen.map((x) => x.gift_m3));
+  const mini = (v, m) => `<span class="mini" style="width:${Math.round(v / m * 40)}px"></span>`;
+  $("dagen").innerHTML = `<thead><tr><th>Dag</th><th>Regen</th><th>Gift uit silo</th><th>Osmosewater</th><th>Suppletie</th><th>Nevel</th><th>Stroom</th><th>Bassin min–max</th><th>Silo min–max</th></tr></thead><tbody>` +
+    rijen.map((x) => `<tr class="${x.lopend ? "lopend" : ""}"><td>${esc(DAG(x.datum))}${x.lopend ? " (loopt)" : ""}</td>
+      <td>${mini(x.regen_mm, maxR)}${nl(x.regen_mm)} mm</td><td>${mini(x.gift_m3, maxG)}${nl(x.gift_m3)} m³</td>
+      <td>${nl(x.osmosewater_m3)} m³</td><td>${nl(x.suppletie_m3)} m³</td><td>${nl(x.nevel_liter, 0)} l</td>
+      <td>${nl(x.stroom_kwh, 0)} kWh · € ${nl(x.stroomkosten_eur, 2)}</td>
+      <td>${nl(x.bassin_min_procent, 0)}–${nl(x.bassin_max_procent, 0)}%</td><td>${nl(x.silo_min_procent, 0)}–${nl(x.silo_max_procent, 0)}%</td></tr>`).join("") + "</tbody>";
+}
+document.querySelectorAll(".knoppen button").forEach((k) => k.addEventListener("click", () => {
+  bereik = +k.dataset.b;
+  document.querySelectorAll(".knoppen button").forEach((x) => x.setAttribute("aria-pressed", String(x === k)));
+  tekenVerloop();
+}));
 let laatsteWb = null;
 window.addEventListener("resize", () => { tekenVerloop(); if (laatsteWb) tekenRegen(laatsteWb.komende_24_uur); });
 ververs();
