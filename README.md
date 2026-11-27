@@ -28,6 +28,7 @@ Status: `GET /koppelingen`. Adressen zijn in te stellen met omgevingsvariabelen 
 | `ENERGIE_URL` | Groep 4 Energie | stroomprijs (`/api/stroomprijs`) -> osmosepomp wacht boven 120 EUR/MWh zolang de silo boven 50% zit |
 | `PLAAG_URL` | Groep 5 Plaagdetectie | RV + risicoscore (`/data`) -> nevelinstallatie (300 l/uur osmosewater) bij RV < 65% en risico >= 50 |
 | `GROEP6_URL` | Groep 6 Waterdienst | bassin + silo (`/status`) -> ter vergelijking in `/data` en `/groep6` |
+| `KLIMAAT_URL` | Dienst 2 Klimaatsensoren | RV per uur (dagprofiel) -> nevelinstallatie (eerst klimaat, anders RV van plaagdetectie); kasklimaat in `/data` |
 | `WATERGIFT_URL` | Kasdata watergift | gift L/m2 per dag (`/api/dagoverzicht`) x 1 ha -> water uit de silo |
 
 Weertomaat heeft data van 1 jan 2026 tot een week vooruit; loopt de simulatie verder, dan speelt hij het jaar opnieuw af.

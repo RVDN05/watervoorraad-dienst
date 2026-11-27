@@ -85,6 +85,7 @@ KOPPEL_URLS = {
     "plaag": os.environ.get("PLAAG_URL", "https://plaagdetectie-groep5.onrender.com"),
     "watergift": os.environ.get("WATERGIFT_URL", "https://conscious-loops-methods-passes.trycloudflare.com"),
     "groep6": os.environ.get("GROEP6_URL", "https://hilly.pythonanywhere.com"),
+    "klimaat": os.environ.get("KLIMAAT_URL", "https://miscellaneous-apnic-plugin-rugs.trycloudflare.com"),
 }
 KOPPEL_INFO = {
     "weer": ("Weertomaat", "neerslag per uur -> regen in het bassin; vorstwaarschuwing"),
@@ -92,11 +93,12 @@ KOPPEL_INFO = {
     "plaag": ("Groep 5 - Plaagdetectie", "RV en risicoscore -> nevelinstallatie"),
     "watergift": ("Kasdata watergift", "gift per m2 per dag -> water uit de silo"),
     "groep6": ("Groep 6 - Waterdienst", "bassin en silo van groep 6, ter vergelijking in /data en /groep6"),
+    "klimaat": ("Dienst 2 - Klimaatsensoren", "kas-RV per uur -> nevelinstallatie; kasklimaat in /data"),
 }
-KOPPEL_INTERVAL = {"energie": 30, "plaag": 30, "watergift": 120, "groep6": 15}  # seconden
+KOPPEL_INTERVAL = {"energie": 30, "plaag": 30, "watergift": 120, "groep6": 15, "klimaat": 300}  # seconden
 KOPPEL_TIMEOUT = 8
 KOPPEL_MAX_BYTES = 1_000_000
-KOPPEL_GELDIG = {"energie": 180, "plaag": 180, "watergift": 900, "groep6": 120}  # daarna reserve
+KOPPEL_GELDIG = {"energie": 180, "plaag": 180, "watergift": 900, "groep6": 120, "klimaat": 3600}  # daarna reserve
 G6_STATUS = {"laag", "normaal", "hoog", "vol", "te laag", "te hoog", "kritiek", "leeg"}
 G6_POMP = {"aan", "uit", "storing"}
 
@@ -128,7 +130,7 @@ def haal_json(url):
         ruw = r.read(KOPPEL_MAX_BYTES + 1)
     if len(ruw) > KOPPEL_MAX_BYTES:
         raise ValueError("antwoord te groot")
-    return json.loads(ruw.decode("utf-8"))
+    return json.loads(ruw.decode("utf-8-sig"))
 
 
 class Koppelingen:
@@ -302,6 +304,37 @@ class Koppelingen:
             with _lock:
                 self._registreer("groep6", False, type(e).__name__)
 
+    def _haal_klimaat(self):
+        try:
+            d = haal_json(self.staat["klimaat"]["url"] + "/")
+            uren = {}
+            for u in d.get("uurwaarden", []) if isinstance(d, dict) else []:
+                if not isinstance(u, dict) or not isinstance(u.get("tijd"), str) or len(u["tijd"]) < 13:
+                    continue
+                try:
+                    uur = int(u["tijd"][11:13])
+                except ValueError:
+                    continue
+                rv = getal(u.get("rv"), 0, 100)
+                if rv is None or not 0 <= uur <= 23:
+                    continue
+                uren[uur] = {"rv_procent": rv,
+                             "kastemperatuur_c": getal(u.get("kastemperatuur"), -20, 60),
+                             "co2_ppm": getal(u.get("co2"), 0, 5000),
+                             "bladtemperatuur_c": getal(u.get("bladtemperatuur"), -20, 60)}
+            if len(uren) < 12:
+                raise ValueError("te weinig uurwaarden")
+            with _lock:
+                self._registreer("klimaat", True, waarden={"uren": uren})
+        except Exception as e:
+            with _lock:
+                self._registreer("klimaat", False, type(e).__name__)
+
+    def kasklimaat(self, sim_dt):
+        """Klimaatwaarden voor het simulatie-uur (dagprofiel van dienst 2), of None."""
+        uren = self.waarde("klimaat", "uren")
+        return uren.get(sim_dt.hour) if uren else None
+
     def groep6(self):
         if not self.vers("groep6"):
             return None
@@ -320,7 +353,8 @@ class Koppelingen:
                     if wd not in self.weer_dagen and nu - self.weer_poging.get(wd, -1e9) > 60:
                         self._haal_weerdag(wd)
             for naam, functie in (("energie", self._haal_energie), ("plaag", self._haal_plaag),
-                                  ("watergift", self._haal_watergift), ("groep6", self._haal_groep6)):
+                                  ("watergift", self._haal_watergift), ("groep6", self._haal_groep6),
+                                  ("klimaat", self._haal_klimaat)):
                 if self.staat[naam]["aan"] and nu >= self.volgende[naam]:
                     self.volgende[naam] = nu + KOPPEL_INTERVAL[naam]
                     functie()
@@ -346,7 +380,7 @@ class Koppelingen:
                 "fout": s["fout"],
                 "pogingen": s["pogingen"],
                 "gelukt": s["gelukt"],
-                "waarden": s["waarden"],
+                "waarden": ({"uurwaarden": len(s["waarden"].get("uren", {}))} if naam == "klimaat" else s["waarden"]),
             }
         return uit
 
@@ -563,7 +597,7 @@ class Simulatie:
         self.gieten_m3_per_uur = round(gieten, 2)
 
         # Nevelinstallatie: droge lucht + plaagrisico (groep 5)
-        rv = KOP.waarde("plaag", "rv_procent")
+        rv, self.rv_bron = self.kas_rv()
         risico = KOP.waarde("plaag", "risicoscore")
         alarm = KOP.waarde("plaag", "alarm")
         if rv is None or risico is None:
@@ -581,6 +615,13 @@ class Simulatie:
             self.nevel_liter_vandaag += liter
 
         self.controleer_meldingen()
+
+    def kas_rv(self):
+        k = KOP.kasklimaat(self.sim_tijd)
+        if k:
+            return k["rv_procent"], "Dienst 2 - Klimaatsensoren"
+        rv = KOP.waarde("plaag", "rv_procent")
+        return (rv, "Groep 5 - Plaagdetectie") if rv is not None else (None, "geen")
 
     def controleer_meldingen(self):
         nieuw = {m["code"] for m in self.meldingen()}
@@ -663,7 +704,8 @@ class Simulatie:
             "reden": self.nevel_reden,
             "debiet_liter_per_uur": NEVEL_LITER_PER_UUR if self.nevel_aan else 0,
             "vandaag_liter": round(self.nevel_liter_vandaag),
-            "kas_rv_procent": KOP.waarde("plaag", "rv_procent"),
+            "kas_rv_procent": self.kas_rv()[0],
+            "kas_rv_bron": self.kas_rv()[1],
             "plaag_risicoscore": KOP.waarde("plaag", "risicoscore"),
             "bron": "Groep 5 - Plaagdetectie" if KOP.vers("plaag") else "eigen reserve",
             "regeling": {"aan_als_rv_onder_procent": NEVEL_RV_GRENS,
@@ -717,6 +759,8 @@ class Simulatie:
             "osmose": self.osmose(),
             "nevel": self.nevel(),
             "meldingen": self.meldingen(),
+            "kasklimaat": ({"bron": "Dienst 2 - Klimaatsensoren", "uur": self.sim_tijd.hour, **KOP.kasklimaat(self.sim_tijd)}
+                           if KOP.kasklimaat(self.sim_tijd) else None),
             "groep6_waterdienst": KOP.groep6(),
             "koppelingen": {k: v["bron_nu"] for k, v in KOP.overzicht().items()},
         }
