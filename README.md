@@ -22,6 +22,17 @@ python app.py
 
 Lokaal op http://127.0.0.1:8000. Op Render: start-opdracht `python app.py`; Render geeft zelf `PORT` mee.
 
+## Op Render zetten
+
+1. Maak op github.com een nieuwe **public** repository, bijv. `watervoorraad-dienst` (zonder README).
+2. Kies "uploading an existing file" en sleep `app.py`, `README.md`, `render.yaml`, `requirements.txt` erin → Commit.
+3. Op render.com: **New → Web Service** → kies de repository (of plak de publieke GitHub-URL).
+   - Language: Python 3 · Build command: `pip install -r requirements.txt` · Start command: `python app.py`
+   - Instance type: **Free** → Deploy.
+4. Na een paar minuten krijg je een adres als `https://watervoorraad-dienst.onrender.com`. Test `/status`.
+
+Let op: een gratis Render-dienst slaapt na ±15 minuten zonder bezoek. De eerste aanvraag daarna duurt ±1 minuut en de simulatie begint opnieuw.
+
 ## Adressen
 
 | Methode | Adres           | Wat |
