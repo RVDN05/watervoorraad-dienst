@@ -20,6 +20,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   --s1: #2a78d6; --s2: #eb6834;
   --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b; --info: #6d6c66;
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.04);
+  --pipe: #b9b8b1; --glas: rgba(42,120,214,.06); --frame: #8f8e86; --plant: #3b8a37; --tomaat: #e34948; --grond: #e7e1d3; --plaat: #f5d33d; --lucht: #eef4fb;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -29,6 +30,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     --water: #3987e5; --water-soft: #1c3352; --water-deep: #86b6ef;
     --s1: #3987e5; --s2: #d95926; --info: #a3a29a;
     --shadow: none;
+    --pipe: #4a4a46; --glas: rgba(57,135,229,.08); --frame: #6d6c66; --plant: #5cb85c; --tomaat: #e66767; --grond: #2a2722; --plaat: #c9a91f; --lucht: #17202b;
   }
 }
 * { box-sizing: border-box; }
@@ -128,6 +130,25 @@ footer a:hover { text-decoration: underline; }
 .tabel tr.lopend td { color: var(--text-2); font-style: italic; }
 .tabel .mini { display: inline-block; height: 6px; border-radius: 3px; background: var(--water); vertical-align: middle; margin-right: 6px; opacity: .8; }
 .scroll { overflow-x: auto; }
+.kas-wrap { overflow-x: auto; }
+.kas-wrap svg { width: 100%; min-width: 760px; height: auto; display: block; }
+.kas text { font-family: inherit; }
+.kas .lbl { fill: var(--text); font-size: 13px; font-weight: 650; }
+.kas .sub { fill: var(--text-2); font-size: 11.5px; }
+.kas .klein { fill: var(--text-3); font-size: 10.5px; }
+.kas .buis { fill: none; stroke: var(--pipe); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.kas .stroom { fill: none; stroke: var(--water); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 6 9; opacity: 0; }
+.kas .stroom.aan { opacity: 1; animation: stroom 0.9s linear infinite; }
+@keyframes stroom { to { stroke-dashoffset: -15; } }
+.kas .regen line { stroke: var(--water); stroke-width: 2; stroke-linecap: round; animation: val 0.7s linear infinite; }
+@keyframes val { from { transform: translateY(-14px); opacity: 0; } 30% { opacity: 1; } to { transform: translateY(26px); opacity: 0; } }
+.kas .mist circle { fill: var(--water-soft); animation: mist 2.4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes mist { from { transform: scale(.3); opacity: .9; } to { transform: scale(1.6); opacity: 0; } }
+.kas .draaiend { animation: draai 1.2s linear infinite; transform-box: fill-box; transform-origin: center; }
+.kas .verborgen { display: none; }
+.kas .wind path { stroke: var(--text-3); stroke-width: 2; fill: none; stroke-linecap: round; animation: wind 1.8s ease-in-out infinite; }
+@keyframes wind { 0%,100% { transform: translateX(0); opacity: .4; } 50% { transform: translateX(12px); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .kas * { animation: none !important; } }
 </style>
 </head>
 <body>
@@ -148,6 +169,10 @@ footer a:hover { text-decoration: underline; }
   <div class="meldingen" id="meldingen"></div>
 
   <div class="grid">
+    <section class="card c12">
+      <h2>De kas in één beeld</h2><div class="bron">weer (groep 1) · klimaat (dienst 2) · watergift · energie (groep 4) · plaagdetectie (groep 5) · groep 6 · en onze eigen watervoorraad</div>
+      <div class="kas-wrap" id="kas"></div>
+    </section>
     <section class="card c4">
       <h2>Regenwaterbassin</h2><div class="bron" id="bassin-bron">watermeter</div>
       <div class="tank-wrap"><div class="tank" id="bassin-tank"></div><div class="feiten" id="bassin-feiten"></div></div>
@@ -228,7 +253,8 @@ const STATUS = {
   critical: ["var(--critical)", "×"], info: ["var(--info)", "i"],
 };
 const MELDING_SOORT = { bassin_te_laag: "warning", bassin_te_hoog: "warning", silo_laag: "serious",
-  silo_hoog: "info", suppletie_leidingwater: "info", vorst: "warning" };
+  silo_hoog: "info", suppletie_leidingwater: "info", vorst: "warning", regen: "warning", storm: "warning", hitte: "warning" };
+const NIVEAU = { geel: "warning", oranje: "serious", rood: "critical" };
 const badge = (soort, tekst) => `<span class="badge"><i style="background:${STATUS[soort][0]}"></i>${esc(tekst)}</span>`;
 const rij = (a, b) => `<div class="rij"><span>${esc(a)}</span><span>${b}</span></div>`;
 
@@ -326,15 +352,177 @@ function tekenRegen(uren) {
   });
 }
 
+// ---------- de kas als schema ----------
+function kasSkelet() {
+  let planten = "";
+  for (let a = 0; a < 4; a++) {
+    const x0 = 340 + a * 162.5;
+    for (let r = 0; r < 4; r++) {
+      const x = x0 + 26 + r * 36;
+      planten += `<line x1="${x}" y1="385" x2="${x}" y2="262" stroke="var(--plant)" stroke-width="2.5"/>`;
+      for (let k = 0; k < 4; k++) {
+        const y = 280 + k * 26, z = k % 2 ? -1 : 1;
+        planten += `<path d="M${x},${y} q${z * 12},-6 ${z * 16},4 q${-z * 8},4 ${-z * 16},-4z" fill="var(--plant)" opacity=".85"/>`;
+      }
+      planten += `<circle cx="${x + 5}" cy="${352 - (r % 2) * 18}" r="5" fill="var(--tomaat)"/><circle cx="${x - 5}" cy="${364 - (r % 2) * 10}" r="4.5" fill="var(--tomaat)"/>`;
+    }
+  }
+  let dak = "";
+  const n = 8, w = 650 / n;
+  for (let i = 0; i < n; i++) dak += `<path d="M${330 + i * w},175 L${330 + i * w + w / 2},132 L${330 + (i + 1) * w},175" fill="var(--glas)" stroke="var(--frame)" stroke-width="2" stroke-linejoin="round"/>`;
+  let regen = "";
+  for (let i = 0; i < 46; i++) { const x = 340 + (i * 137) % 640, y = 40 + (i * 53) % 70; regen += `<line x1="${x}" y1="${y}" x2="${x - 3}" y2="${y + 10}" style="animation-delay:${(i % 7) * 0.1}s"/>`; }
+  let mist = "";
+  for (let i = 0; i < 12; i++) { const x = 360 + i * 54; mist += `<circle cx="${x}" cy="218" r="11" style="animation-delay:${(i % 4) * 0.5}s"/>`; }
+  const tussen = [1, 2, 3].map((i) => `<line x1="${330 + i * 162.5}" y1="185" x2="${330 + i * 162.5}" y2="398" stroke="var(--frame)" stroke-width="1" stroke-dasharray="4 4" opacity=".6"/>`).join("");
+  const afd = [0, 1, 2, 3].map((i) => `<text x="${340 + i * 162.5}" y="196" class="klein">Afd. ${i + 1}</text>`).join("");
+  const sproeiers = Array.from({ length: 12 }, (_, i) => `<circle cx="${360 + i * 54}" cy="206" r="3" fill="var(--pipe)"/>`).join("");
+  return `<svg class="kas" viewBox="0 0 1100 470" role="img" aria-label="schema van de kas met watervoorraad">
+    <rect x="0" y="0" width="1100" height="400" fill="var(--lucht)"/>
+    <rect x="0" y="400" width="1100" height="70" fill="var(--grond)"/>
+    <line x1="0" y1="400" x2="1100" y2="400" stroke="var(--frame)" stroke-width="1.5"/>
+
+    <g id="k-zon"><circle cx="1010" cy="60" r="22" fill="#f7a925" opacity=".9"/></g>
+    <g id="k-wolk" class="verborgen"><path d="M930,78 a22,22 0 0 1 30,-26 a28,28 0 0 1 52,6 a18,18 0 0 1 4,36 h-80 a16,16 0 0 1 -6,-16z" fill="var(--text-3)" opacity=".55"/></g>
+    <g id="k-regen" class="regen verborgen">${regen}</g>
+    <g id="k-wind" class="wind verborgen"><path d="M40,110 q40,-12 80,0 t80,0"/><path d="M60,135 q40,-12 80,0 t80,0" style="animation-delay:.4s"/></g>
+    <text x="20" y="30" class="lbl">Weer</text><text x="62" y="30" class="klein">groep 1 · Weertomaat</text>
+    <text x="20" y="50" class="sub" id="k-weer1">–</text>
+    <text x="20" y="68" class="sub" id="k-weer2"></text>
+
+    <rect x="330" y="175" width="650" height="225" fill="var(--glas)" stroke="var(--frame)" stroke-width="2"/>
+    ${dak}${tussen}${afd}${planten}
+    <g id="k-mist" class="mist verborgen">${mist}</g>
+    <line x1="345" y1="206" x2="965" y2="206" stroke="var(--pipe)" stroke-width="2"/>
+    ${sproeiers}
+    <text x="640" y="220" class="klein">nevelleiding (osmosewater)</text>
+
+    <g transform="translate(820,226)">
+      <rect width="150" height="58" rx="8" fill="var(--surface)" stroke="var(--line)"/>
+      <text x="10" y="17" class="klein">Klimaat · dienst 2</text>
+      <text x="10" y="35" class="lbl" id="k-klim1">–</text>
+      <text x="10" y="51" class="sub" id="k-klim2"></text>
+    </g>
+
+    <g transform="translate(350,224)">
+      <rect x="-6" y="-16" width="200" height="58" rx="8" fill="var(--surface)" stroke="var(--line)"/>
+      <text x="0" y="-4" class="klein">Plaag · groep 5</text>
+      <rect x="0" y="2" width="44" height="34" rx="3" fill="var(--plaat)" stroke="#b89a10"/>
+      <rect x="52" y="2" width="44" height="34" rx="3" fill="var(--plaat)" stroke="#b89a10"/>
+      <text x="22" y="17" text-anchor="middle" font-size="10" fill="#3a2a05">trips</text>
+      <text x="22" y="31" text-anchor="middle" font-size="11" font-weight="700" fill="#3a2a05" id="k-trips">–</text>
+      <text x="74" y="17" text-anchor="middle" font-size="10" fill="#3a2a05">w. vlieg</text>
+      <text x="74" y="31" text-anchor="middle" font-size="11" font-weight="700" fill="#3a2a05" id="k-wv">–</text>
+      <text x="104" y="16" class="sub" id="k-risico">–</text>
+      <text x="104" y="31" class="sub" id="k-alarm"></text>
+    </g>
+
+    <path class="buis" d="M280,388 H970"/>
+    <path class="stroom" id="k-f-gift" d="M280,388 H970"/>
+    <text x="560" y="420" class="sub" id="k-gift">–</text>
+    <text x="560" y="436" class="klein">watergift (Kasdata watergift) · druppelleiding uit de silo</text>
+
+    <path class="buis" d="M330,178 H318 V430 H202"/>
+    <path class="stroom" id="k-f-regen" d="M330,178 H318 V430 H202"/>
+    <text x="322" y="450" class="klein">regenpijp</text>
+
+    <rect x="30" y="408" width="170" height="54" rx="6" fill="var(--surface-2)" stroke="var(--frame)" stroke-width="1.5"/>
+    <clipPath id="k-bclip"><rect x="31" y="409" width="168" height="52" rx="5"/></clipPath>
+    <rect id="k-bassin" x="30" y="462" width="170" height="0" fill="var(--water)" clip-path="url(#k-bclip)" opacity=".85"/>
+    <line id="k-bmin" x1="32" x2="198" y1="450" y2="450" stroke="var(--text)" stroke-width="1" stroke-dasharray="3 3" opacity=".5"/>
+    <text x="38" y="425" class="lbl" id="k-btxt" style="paint-order:stroke;stroke:var(--surface-2);stroke-width:3px">Bassin</text>
+
+    <path class="buis" d="M8,330 V420 H30"/>
+    <path class="stroom" id="k-f-supp" d="M8,330 V420 H30"/>
+    <text x="4" y="300" class="klein">leiding-</text><text x="4" y="312" class="klein">water</text><text x="4" y="324" class="klein" id="k-supp"></text>
+
+    <path class="buis" d="M110,408 V372"/>
+    <path class="stroom" id="k-f-osm1" d="M110,408 V372"/>
+    <rect x="62" y="300" width="108" height="72" rx="10" fill="var(--surface)" stroke="var(--frame)" stroke-width="1.5"/>
+    <g id="k-pomp"><circle cx="92" cy="336" r="15" fill="var(--surface-2)" stroke="var(--frame)"/>
+      <path d="M92,336 L92,323 A13,13 0 0 1 103,330Z M92,336 L103,343 A13,13 0 0 1 92,349Z M92,336 L81,343 A13,13 0 0 1 81,330Z" fill="var(--water)"/></g>
+    <text x="113" y="330" class="sub">Osmose</text>
+    <text x="113" y="346" class="lbl" id="k-pomptxt">–</text>
+    <text x="62" y="292" class="sub" id="k-stroom">–</text>
+    <text x="62" y="278" class="klein">energie · groep 4</text>
+    <path class="buis" d="M170,336 H210"/>
+    <path class="stroom" id="k-f-osm2" d="M170,336 H210"/>
+
+    <rect x="210" y="170" width="70" height="225" rx="12" fill="var(--surface-2)" stroke="var(--frame)" stroke-width="1.5"/>
+    <clipPath id="k-sclip"><rect x="211" y="171" width="68" height="223" rx="11"/></clipPath>
+    <rect id="k-silo" x="210" y="395" width="70" height="0" fill="var(--water)" clip-path="url(#k-sclip)" opacity=".85"/>
+    <line x1="212" x2="278" y1="${395 - 225 * 0.8}" y2="${395 - 225 * 0.8}" stroke="var(--text)" stroke-dasharray="3 3" opacity=".45"/>
+    <line x1="212" x2="278" y1="${395 - 225 * 0.2}" y2="${395 - 225 * 0.2}" stroke="var(--text)" stroke-dasharray="3 3" opacity=".45"/>
+    <text x="245" y="160" text-anchor="middle" class="lbl" id="k-stxt">Silo</text>
+    <text x="245" y="146" text-anchor="middle" class="klein">osmosewater</text>
+
+    <g transform="translate(1000,250)">
+      <text x="0" y="-8" class="klein">Buurman · groep 6</text>
+      <rect x="0" y="0" width="34" height="120" rx="6" fill="var(--surface-2)" stroke="var(--frame)"/>
+      <rect id="k-g6b" x="0" y="120" width="34" height="0" fill="var(--text-3)" opacity=".7"/>
+      <rect x="48" y="30" width="34" height="90" rx="6" fill="var(--surface-2)" stroke="var(--frame)"/>
+      <rect id="k-g6s" x="48" y="120" width="34" height="0" fill="var(--text-3)" opacity=".7"/>
+      <text x="17" y="136" text-anchor="middle" class="klein" id="k-g6btxt">bassin</text>
+      <text x="65" y="136" text-anchor="middle" class="klein" id="k-g6stxt">silo</text>
+    </g>
+  </svg>`;
+}
+function tekenKas(d) {
+  const el = $("kas");
+  if (!el.firstElementChild) el.innerHTML = kasSkelet();
+  const q = (id) => el.querySelector("#" + id);
+  const tekst = (id, t) => { const x = q(id); if (x) x.textContent = t; };
+  const zet = (id, aan) => q(id)?.classList.toggle("aan", !!aan);
+  const zichtbaar = (id, aan) => q(id)?.classList.toggle("verborgen", !aan);
+  const w = d.weer, b = d.bassin, s = d.silo, o = d.osmose, nv = d.nevel, k = d.kasklimaat, p = d.plaagdetectie, g = d.groep6_waterdienst;
+  const ws = w.waarschuwingen || {};
+  const wlijst = Object.entries(ws).map(([a, n]) => `${a} code ${n}`).join(", ");
+  zichtbaar("k-regen", w.regent); zichtbaar("k-wolk", w.regent || ws.regen || ws.storm); zichtbaar("k-zon", !w.regent); zichtbaar("k-wind", ws.storm);
+  tekst("k-weer1", w.regent ? `Regent: ${nl(w.neerslag_mm_per_uur)} mm/u → ${nl(w.regen_naar_bassin_m3_per_uur)} m³/u naar bassin` : "Nu droog");
+  tekst("k-weer2", wlijst ? "Waarschuwing: " + wlijst : "");
+  zet("k-f-regen", w.regent);
+  const bh = 54 * b.stand_procent / 100;
+  q("k-bassin").setAttribute("y", 462 - bh); q("k-bassin").setAttribute("height", bh);
+  const bmin = 462 - 54 * b.grenzen.min_procent / 100; q("k-bmin").setAttribute("y1", bmin); q("k-bmin").setAttribute("y2", bmin);
+  tekst("k-btxt", `Bassin ${nl(b.stand_procent)}% · ${nl(b.stand_m3, 0)} m³${b.melding ? " · " + b.melding : ""}`);
+  zet("k-f-supp", b.suppletie.leidingwater_aan);
+  tekst("k-supp", b.suppletie.leidingwater_aan ? "AAN" : "");
+  const aan = o.pomp_status === "aan";
+  q("k-pomp").classList.toggle("draaiend", aan);
+  zet("k-f-osm1", aan); zet("k-f-osm2", aan);
+  tekst("k-pomptxt", aan ? "pomp aan" : "pomp uit");
+  tekst("k-stroom", `⚡ € ${nl(o.stroomprijs_eur_mwh)}/MWh · ${nl(o.vermogen_kw)} kW`);
+  const sh = 225 * s.stand_procent / 100;
+  q("k-silo").setAttribute("y", 395 - sh); q("k-silo").setAttribute("height", sh);
+  tekst("k-stxt", `Silo ${nl(s.stand_procent)}%`);
+  zet("k-f-gift", s.verbruik_gieten_m3_per_uur > 0);
+  tekst("k-gift", s.verbruik_gieten_m3_per_uur > 0 ? `Gieten: ${nl(s.verbruik_gieten_m3_per_uur)} m³/u · vandaag ${nl(s.gift_vandaag_m3)} m³` : `Gieten: pauze (nacht) · vandaag ${nl(s.gift_vandaag_m3)} m³`);
+  zichtbaar("k-mist", nv.status === "aan");
+  tekst("k-klim1", k ? `${nl(k.kastemperatuur_c)} °C · RV ${nl(k.rv_procent, 0)}%` : "geen data");
+  tekst("k-klim2", k ? `CO₂ ${nl(k.co2_ppm, 0)} ppm · nevel ${nv.status}` : `nevel ${nv.status}`);
+  const v = (p && p.vangsten_per_vangplaat) || {};
+  tekst("k-trips", v.trips != null ? nl(v.trips, 0) : "–"); tekst("k-wv", v.witte_vlieg != null ? nl(v.witte_vlieg, 0) : "–");
+  tekst("k-risico", p ? `risico ${nl(p.risicoscore, 0)}/100` : "geen data");
+  tekst("k-alarm", p && p.alarm ? "⚠ alarm" + (p.alarm_plaag ? ": " + p.alarm_plaag.replace(/_/g, " ") : "") : (p ? "geen alarm" : ""));
+  q("k-alarm").style.fill = p && p.alarm ? "var(--critical)" : "";
+  if (g) {
+    const h1 = 120 * g.bassin_procent / 100, h2 = 90 * g.silo_procent / 100;
+    q("k-g6b").setAttribute("y", 120 - h1); q("k-g6b").setAttribute("height", h1);
+    q("k-g6s").setAttribute("y", 120 - h2); q("k-g6s").setAttribute("height", h2);
+    tekst("k-g6btxt", `bassin ${nl(g.bassin_procent, 0)}%`); tekst("k-g6stxt", `silo ${nl(g.silo_procent, 0)}%`);
+  }
+}
+
 // ---------- kaarten ----------
 function toon(d, meld, weerbericht, koppel) {
   $("nr").textContent = d.meting_nr;
+  try { tekenKas(d); } catch (e) { console.error(e); }
   $("simtijd").textContent = datumTijd(d.simulatie_tijd);
 
   // meldingen
   const m = d.meldingen || [];
   $("meldingen").innerHTML = m.length
-    ? m.map((x) => { const s = MELDING_SOORT[x.code] || "info"; return `<span class="melding"><span class="ic" style="background:${STATUS[s][0]}">${STATUS[s][1]}</span>${esc(x.tekst)}</span>`; }).join("")
+    ? m.map((x) => { const s = (x.niveau && NIVEAU[x.niveau]) || MELDING_SOORT[x.code] || "info"; return `<span class="melding"><span class="ic" style="background:${STATUS[s][0]}">${STATUS[s][1]}</span>${esc(x.tekst)}</span>`; }).join("")
     : `<span class="melding ok"><span class="ic" style="background:var(--good)">✓</span>Geen meldingen: alles binnen de grenzen</span>`;
 
   // bassin
@@ -380,7 +568,7 @@ function toon(d, meld, weerbericht, koppel) {
   const w = d.weer;
   $("weer-bron").textContent = `bron: ${w.bron}`;
   $("weer-nu").innerHTML = badge(w.regent ? "info" : "good", w.regent ? `Regent nu: ${nl(w.neerslag_mm_per_uur)} mm/u → ${nl(w.regen_naar_bassin_m3_per_uur)} m³/u naar bassin` : "Nu droog") +
-    (w.vorstwaarschuwing ? " " + badge("warning", `Vorst, code ${w.vorstwaarschuwing}`) : "");
+    Object.entries(w.waarschuwingen || {}).map(([soort, niveau]) => " " + badge(NIVEAU[niveau] || "warning", `${soort.charAt(0).toUpperCase() + soort.slice(1)}, code ${niveau}`)).join("");
   if (weerbericht) { laatsteWb = weerbericht; tekenRegen(weerbericht.komende_24_uur); }
 
   // klimaat

@@ -12,7 +12,7 @@ Situatie (alles verzonnen):
 
 Koppelingen met de andere groepen (alleen getallen worden overgenomen, met een eigen
 reserve als een dienst niet bereikbaar is):
-- WEER_URL       (Weertomaat)      neerslag per uur  -> regen in het bassin, vorstmelding
+- WEER_URL       (Weertomaat)      neerslag per uur  -> regen in het bassin; weerwaarschuwingen -> meldingen
 - ENERGIE_URL    (groep 4 Energie)  stroomprijs        -> osmosepomp wacht bij dure stroom
 - PLAAG_URL      (groep 5 Plaag)    RV + risicoscore   -> nevelinstallatie bij droge lucht + plaagrisico
 - WATERGIFT_URL  (Kasdata watergift) gift per m2/dag    -> zoveel water gaat uit de silo
@@ -91,7 +91,7 @@ KOPPEL_URLS = {
     "klimaat": os.environ.get("KLIMAAT_URL", "https://miscellaneous-apnic-plugin-rugs.trycloudflare.com"),
 }
 KOPPEL_INFO = {
-    "weer": ("Weertomaat", "neerslag per uur -> regen in het bassin; vorstwaarschuwing"),
+    "weer": ("Weertomaat", "neerslag per uur -> regen in het bassin; waarschuwingen (vorst, regen, storm, hitte)"),
     "energie": ("Groep 4 - Energie", "stroomprijs -> osmosepomp wacht bij dure stroom"),
     "plaag": ("Groep 5 - Plaagdetectie", "RV en risicoscore -> nevelinstallatie"),
     "watergift": ("Kasdata watergift", "gift per m2 per dag -> water uit de silo"),
@@ -104,6 +104,13 @@ KOPPEL_MAX_BYTES = 1_000_000
 KOPPEL_GELDIG = {"energie": 180, "plaag": 180, "watergift": 900, "groep6": 120, "klimaat": 3600}  # daarna reserve
 G6_STATUS = {"laag", "normaal", "hoog", "vol", "te laag", "te hoog", "kritiek", "leeg"}
 NAAM_RE = re.compile(r"^[a-z_]{1,30}$")  # alleen eenvoudige namen (bv. witte_vlieg) uit andere diensten
+WEER_WAARSCHUWINGEN = {
+    "vorst": "let op bevriezing van leidingen en bassin",
+    "regen": "veel regen: het bassin kan snel stijgen of overlopen",
+    "storm": "storm: controleer kasdek en goten (regenafvoer naar het bassin)",
+    "hitte": "hitte: hogere watervraag, houd de silo goed gevuld",
+}
+WEER_VERVERS_S = 600
 G6_POMP = {"aan", "uit", "storing"}
 
 _lock = threading.RLock()
@@ -149,7 +156,7 @@ class Koppelingen:
             for naam, url in KOPPEL_URLS.items()
         }
         self.volgende = {naam: 0.0 for naam in KOPPEL_URLS}
-        self.weer_dagen = {}  # weerdatum -> {"uren": {uur: (kans, mm)}, "vorst": (niveau) | None}
+        self.weer_dagen = {}  # weerdatum -> {"uren": {uur: (kans, mm)}, "waarschuwingen": {soort: niveau}, "opgehaald": t}
         self.weer_poging = {}  # weerdatum -> monotonic laatste poging
 
     def _registreer(self, naam, ok, fout=None, waarden=None):
@@ -190,8 +197,12 @@ class Koppelingen:
         return dag["uren"].get(sim_dt.hour) if dag else None
 
     def vorst(self, sim_d):
+        return self.waarschuwingen(sim_d).get("vorst")
+
+    def waarschuwingen(self, sim_d):
+        """Weerwaarschuwingen van Weertomaat voor die dag: {soort: niveau}."""
         dag = self.weer_dagen.get(self.weer_datum(sim_d))
-        return dag["vorst"] if dag else None
+        return dict(dag["waarschuwingen"]) if dag else {}
 
     def _haal_weerdag(self, wd):
         self.weer_poging[wd] = time.monotonic()
@@ -211,17 +222,21 @@ class Koppelingen:
                     uren[uur] = (round(kans) if kans is not None else (100 if mm > 0 else 0), round(mm, 1))
             if len(uren) < 12:
                 raise ValueError("te weinig uurwaarden")
-            vorst = None
+            waarsch = {}
+            rang = {"geel": 1, "oranje": 2, "rood": 3}
             for w in d.get("waarschuwingen", []) or []:
-                if isinstance(w, dict) and w.get("soort") == "vorst" and w.get("niveau") in ("geel", "oranje", "rood"):
-                    vorst = w["niveau"]
+                if isinstance(w, dict) and w.get("soort") in WEER_WAARSCHUWINGEN and w.get("niveau") in rang:
+                    oud = waarsch.get(w["soort"])
+                    if oud is None or rang[w["niveau"]] > rang[oud]:
+                        waarsch[w["soort"]] = w["niveau"]
+            vorst = waarsch.get("vorst")
             with _lock:
-                self.weer_dagen[wd] = {"uren": uren, "vorst": vorst}
+                self.weer_dagen[wd] = {"uren": uren, "waarschuwingen": waarsch, "opgehaald": time.monotonic()}
                 for oud in sorted(self.weer_dagen)[:-12]:
                     del self.weer_dagen[oud]
                 self._registreer("weer", True, waarden={
                     "laatste_datum": wd.isoformat(), "neerslag_dag_mm": round(sum(m for _, m in uren.values()), 1),
-                    "vorstwaarschuwing": vorst})
+                    "vorstwaarschuwing": vorst, "waarschuwingen": waarsch})
         except Exception as e:
             with _lock:
                 self._registreer("weer", False, type(e).__name__)
@@ -229,9 +244,9 @@ class Koppelingen:
     def _haal_energie(self):
         try:
             d = haal_json(f"{self.staat['energie']['url']}/api/stroomprijs")
-            prijs = getal(d.get("prijs_eur_mwh") if isinstance(d, dict) else None, 0, 2000)
+            prijs = getal(d.get("prijs_eur_mwh") if isinstance(d, dict) else None, -1000, 5000)
             if prijs is None and isinstance(d, dict) and isinstance(d.get("stroom"), dict):
-                prijs = getal(d["stroom"].get("prijs_eur_mwh"), 0, 2000)
+                prijs = getal(d["stroom"].get("prijs_eur_mwh"), -1000, 5000)
             if prijs is None:
                 raise ValueError("geen stroomprijs")
             with _lock:
@@ -370,9 +385,13 @@ class Koppelingen:
             if self.staat["weer"]["aan"]:
                 with _lock:
                     sd = sim.sim_tijd
-                for d in (sd.date(), (sd + timedelta(days=1)).date()):
-                    wd = self.weer_datum(d)
-                    if wd not in self.weer_dagen and nu - self.weer_poging.get(wd, -1e9) > 60:
+                echt_vandaag = nu_dt().date()
+                for i in range(3):  # vandaag + 2 dagen vooruit (simulatie)
+                    wd = self.weer_datum(sd.date() + timedelta(days=i))
+                    dag = self.weer_dagen.get(wd)
+                    # verwachtingen en 'vandaag' veranderen: die elke 10 minuten opnieuw ophalen
+                    verouderd = dag is not None and wd >= echt_vandaag and nu - dag.get("opgehaald", 0) > WEER_VERVERS_S
+                    if (dag is None or verouderd) and nu - self.weer_poging.get(wd, -1e9) > 60:
                         self._haal_weerdag(wd)
             for naam, functie in (("energie", self._haal_energie), ("plaag", self._haal_plaag),
                                   ("watergift", self._haal_watergift), ("groep6", self._haal_groep6),
@@ -526,7 +545,8 @@ class Simulatie:
                               "max_neerslagkans_procent": max(k for k, _ in wd["uren"].values()),
                               "verwachte_neerslag_mm_dag": mm_dag,
                               "verwachte_instroom_bassin_m3": round(mm_dag * DAK_M2 / 1000),
-                              "vorstwaarschuwing": wd["vorst"]})
+                              "vorstwaarschuwing": wd["waarschuwingen"].get("vorst"),
+                              "waarschuwingen": wd["waarschuwingen"]})
             else:
                 kans, mm = WEERTYPES[self._dagtype(d)]
                 mm_dag = round(24 * kans / 100 * mm, 1)
@@ -801,6 +821,7 @@ class Simulatie:
             "bron": self.regen_bron,
             "volgend_uur": {"neerslagkans_procent": kans, "verwachte_neerslag_mm": mm, "bron": bron},
             "vorstwaarschuwing": KOP.vorst(self.sim_tijd.date()),
+            "waarschuwingen": KOP.waarschuwingen(self.sim_tijd.date()),
         }
         if self.regen_bron != "Weertomaat":
             uit["verwachting_vandaag"] = self._dagtype(self.sim_tijd.date())
@@ -820,9 +841,9 @@ class Simulatie:
             uit.append({"code": "silo_hoog", "tekst": f"Silo op of boven {SILO_VOL}% (vol)"})
         if self.suppletie_aan:
             uit.append({"code": "suppletie_leidingwater", "tekst": "Bassin wordt bijgevuld met leidingwater"})
-        vorst = KOP.vorst(self.sim_tijd.date())
-        if vorst:
-            uit.append({"code": "vorst", "tekst": f"Vorstwaarschuwing (Weertomaat, code {vorst}): let op bevriezing van leidingen en bassin"})
+        for soort, niveau in KOP.waarschuwingen(self.sim_tijd.date()).items():
+            uit.append({"code": soort, "niveau": niveau,
+                        "tekst": f"{soort.capitalize()}waarschuwing (Weertomaat, code {niveau}): {WEER_WAARSCHUWINGEN[soort]}"})
         return uit
 
     def alles(self):
