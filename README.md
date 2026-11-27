@@ -11,7 +11,8 @@ Berichten worden alleen gelezen en beantwoord, nooit uitgevoerd.
 - **Osmose-installatie**: pompt bassinwater door de osmose naar de silo (4000 liter/uur, rendement 75%).
   Pomp **uit** bij een volle silo (80%), weer **aan** onder 70% (aanname). Stopt ook als het bassin onder 5% komt.
 - De kas giet uit de silo (overdag ± 2,6 m3/uur, 's nachts ± 0,4).
-- Het **regent af en toe** (bui van 30 min tot 3 uur), dan stijgt het bassin.
+- **Regen uit een fictief weerbericht** (zelf gegenereerd): elke dag is droog, buiig of regenachtig;
+  per uur een neerslagkans en verwachte mm. Het kasdek (10.000 m2) vangt de regen op: 1 mm = 10 m3 naar het bassin.
 - Versneld: 1 echte minuut = 1 simulatie-uur (`SIM_SNELHEID=60`).
 
 ## Starten
@@ -42,6 +43,7 @@ Let op: een gratis Render-dienst slaapt na ±15 minuten zonder bezoek. De eerste
 | GET     | `/bassin`       | watermeter bassin + grenzen + melding |
 | GET     | `/silo`         | silo in m3 en %, melding laag/hoog |
 | GET     | `/osmose`       | pompstatus, reden, liters vandaag/totaal |
+| GET     | `/weerbericht`  | fictief weerbericht: regen nu, komende 24 uur, komende 3 dagen |
 | GET     | `/meldingen`    | actieve meldingen + laatste gebeurtenissen |
 | GET     | `/status`       | korte samenvatting |
 | GET/POST| `/instellingen` | grenzen bassin, POST `{"bassin_min_procent": 25, "bassin_max_procent": 90}` |

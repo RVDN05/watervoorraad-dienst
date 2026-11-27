@@ -7,7 +7,8 @@ Situatie (alles verzonnen):
   Pomp gaat UIT als de silo vol is (80%) en weer AAN onder 70% (aanname).
   Pomp stopt ook als het bassin bijna leeg is (droogloopbeveiliging, onder 5%).
 - De kas giet uit de silo (overdag meer dan 's nachts).
-- Het regent af en toe; dan stijgt het bassin.
+- Regen komt uit een zelf gegenereerd (fictief) weerbericht: per dag droog, buiig of
+  regenachtig, per uur een neerslagkans en mm. Kasdek 10.000 m2: 1 mm = 10 m3 naar het bassin.
 
 De simulatie loopt versneld: standaard 1 echte minuut = 1 simulatie-uur (SIM_SNELHEID=60).
 
@@ -48,6 +49,9 @@ POMP_HERSTART = 70.0  # aanname: pomp weer aan onder 70%
 POMP_LITER_PER_UUR = 4000.0  # osmosewater dat de installatie levert
 OSMOSE_RENDEMENT = 0.75  # deel van het bassinwater dat osmosewater wordt
 BASSIN_DROOGLOOP = 5.0
+DAK_M2 = 10000  # kasdek dat regen naar het bassin afvoert: 1 mm = 10 m3
+# Weertype per dag: (neerslagkans per uur in %, neerslag in mm/uur als het regent)
+WEERTYPES = {"droog": (5, 0.3), "buiig": (25, 1.5), "regenachtig": (60, 1.0)}
 
 _lock = threading.RLock()
 _berichten = deque(maxlen=50)
@@ -72,11 +76,68 @@ class Simulatie:
         self.pomp_reden = "silo onder 70%, bijvullen"
         self.liter_vandaag = 0.0
         self.liter_totaal = 0.0
-        self.regen_resterend_min = 0
+        self.regen_mm_per_uur = 0.0
         self.regen_m3_per_uur = 0.0
         self.bassin_overloop_m3 = 0.0
         self.vorige_meldingen = set()
         self.extern_gegeven_liter = 0.0
+        self._dagtypes = {}  # datum -> weertype
+        self._uurverwachting = {}  # heel uur -> (kans %, mm)
+        self._regen_voor_dit_uur()
+
+    # ---- fictief weerbericht ----
+    def _dagtype(self, datum):
+        if datum not in self._dagtypes:
+            self._dagtypes[datum] = self.rng.choices(list(WEERTYPES), weights=[50, 35, 15])[0]
+            for oud in [d for d in self._dagtypes if d < self.sim_tijd.date() - timedelta(days=1)]:
+                del self._dagtypes[oud]
+        return self._dagtypes[datum]
+
+    def verwachting(self, uur_dt):
+        """Neerslagkans (%) en verwachte neerslag (mm/uur) voor een heel uur."""
+        sleutel = uur_dt.replace(minute=0, second=0, microsecond=0)
+        if sleutel not in self._uurverwachting:
+            kans, mm = WEERTYPES[self._dagtype(sleutel.date())]
+            kans = max(0, min(95, round(kans + self.rng.uniform(-10, 10))))
+            mm = round(mm * self.rng.uniform(0.6, 1.4), 1) if kans >= 10 else 0.0
+            self._uurverwachting[sleutel] = (kans, mm)
+            grens = self.sim_tijd - timedelta(hours=2)
+            for oud in [k for k in self._uurverwachting if k < grens]:
+                del self._uurverwachting[oud]
+        return self._uurverwachting[sleutel]
+
+    def _regen_voor_dit_uur(self):
+        kans, mm = self.verwachting(self.sim_tijd)
+        regende = self.regen_mm_per_uur > 0
+        if mm > 0 and self.rng.random() < kans / 100:
+            self.regen_mm_per_uur = round(mm * self.rng.uniform(0.6, 1.4), 1)
+        else:
+            self.regen_mm_per_uur = 0.0
+        self.regen_m3_per_uur = round(self.regen_mm_per_uur * DAK_M2 / 1000, 1)
+        if self.regen_mm_per_uur > 0 and not regende:
+            self._log(f"Het begint te regenen ({self.regen_mm_per_uur} mm/uur = {self.regen_m3_per_uur} m3/uur naar het bassin)")
+        elif regende and self.regen_mm_per_uur == 0:
+            self._log("Het is gestopt met regenen")
+
+    def weerbericht(self):
+        start = self.sim_tijd.replace(minute=0)
+        uren = []
+        for i in range(1, 25):
+            t = start + timedelta(hours=i)
+            kans, mm = self.verwachting(t)
+            uren.append({"tijd": t.isoformat(timespec="minutes"), "neerslagkans_procent": kans,
+                         "verwachte_neerslag_mm": mm})
+        dagen = []
+        for i in range(3):
+            d = self.sim_tijd.date() + timedelta(days=i)
+            kans, mm = WEERTYPES[self._dagtype(d)]
+            dagen.append({"datum": d.isoformat(), "verwachting": self._dagtype(d),
+                          "neerslagkans_procent": kans,
+                          "verwachte_neerslag_mm_dag": round(24 * kans / 100 * mm, 1),
+                          "verwachte_instroom_bassin_m3": round(24 * kans / 100 * mm * DAK_M2 / 1000)})
+        return {"bron": "fictief weerbericht (zelf gegenereerd)", "dakoppervlak_m2": DAK_M2,
+                "uitleg": f"1 mm regen = {DAK_M2 / 1000:g} m3 naar het bassin",
+                "komende_24_uur": uren, "komende_dagen": dagen}
 
     # ---- simulatie ----
     def bijwerken(self):
@@ -99,16 +160,9 @@ class Simulatie:
         if self.sim_tijd.date() != vorige_dag:
             self.liter_vandaag = 0.0
 
-        # Regen: kans op een bui, die 30 min tot 3 uur duurt
-        if self.regen_resterend_min > 0:
-            self.regen_resterend_min -= minuten
-            if self.regen_resterend_min <= 0:
-                self.regen_m3_per_uur = 0.0
-                self._log("Het is gestopt met regenen")
-        elif self.rng.random() < 0.04 * uur:
-            self.regen_resterend_min = self.rng.randint(30, 180)
-            self.regen_m3_per_uur = round(self.rng.uniform(10, 50), 1)
-            self._log(f"Het begint te regenen ({self.regen_m3_per_uur} m3/uur naar het bassin)")
+        # Regen volgt het (fictieve) weerbericht: elk heel uur opnieuw bepalen
+        if self.sim_tijd.minute == 0:
+            self._regen_voor_dit_uur()
 
         # Regen naar het bassin, met overloop
         self.bassin_m3 += self.regen_m3_per_uur * uur
@@ -201,9 +255,14 @@ class Simulatie:
         }
 
     def weer(self):
+        kans, mm = self.verwachting(self.sim_tijd + timedelta(hours=1))
         return {
-            "regent": self.regen_m3_per_uur > 0,
+            "regent": self.regen_mm_per_uur > 0,
+            "neerslag_mm_per_uur": self.regen_mm_per_uur,
             "regen_naar_bassin_m3_per_uur": self.regen_m3_per_uur,
+            "verwachting_vandaag": self._dagtype(self.sim_tijd.date()),
+            "volgend_uur": {"neerslagkans_procent": kans, "verwachte_neerslag_mm": mm},
+            "bron": "fictief weerbericht, zie /weerbericht",
         }
 
     def meldingen(self):
@@ -307,7 +366,8 @@ class Handler(BaseHTTPRequestHandler):
                         "GET /bassin": "watermeter regenwaterbassin + instelbare grenzen",
                         "GET /silo": "voorraadsilo osmosewater (m3 en %)",
                         "GET /osmose": "pompstatus en verwerkte liters",
-                        "GET /meldingen": "actieve meldingen + laatste gebeurtenissen",
+                        "GET /weerbericht": "fictief weerbericht: regen nu, komende 24 uur en 3 dagen",
+                        "GET /meldingen":"actieve meldingen + laatste gebeurtenissen",
                         "GET /status": "korte samenvatting",
                         "GET /instellingen": "huidige grenzen bassin",
                         "POST /instellingen": 'JSON {"bassin_min_procent": 25, "bassin_max_procent": 90}',
@@ -324,6 +384,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = {"groep": GROEP, "simulatie_tijd": SIM.alles()["simulatie_tijd"], **SIM.silo()}
             elif pad == "/osmose":
                 body = {"groep": GROEP, "simulatie_tijd": SIM.alles()["simulatie_tijd"], **SIM.osmose()}
+            elif pad == "/weerbericht":
+                body = {"groep": GROEP, "simulatie_tijd": SIM.sim_tijd.isoformat(timespec="minutes"),
+                        "nu": SIM.weer(), **SIM.weerbericht()}
             elif pad == "/meldingen":
                 body = {"groep": GROEP, "meldingen": SIM.meldingen(),
                         "gebeurtenissen": list(_gebeurtenissen)[-20:][::-1]}
