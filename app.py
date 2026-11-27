@@ -84,17 +84,21 @@ KOPPEL_URLS = {
     "energie": os.environ.get("ENERGIE_URL", "https://sized-pension-pointed-scheme.trycloudflare.com"),
     "plaag": os.environ.get("PLAAG_URL", "https://plaagdetectie-groep5.onrender.com"),
     "watergift": os.environ.get("WATERGIFT_URL", "https://conscious-loops-methods-passes.trycloudflare.com"),
+    "groep6": os.environ.get("GROEP6_URL", "https://hilly.pythonanywhere.com"),
 }
 KOPPEL_INFO = {
     "weer": ("Weertomaat", "neerslag per uur -> regen in het bassin; vorstwaarschuwing"),
     "energie": ("Groep 4 - Energie", "stroomprijs -> osmosepomp wacht bij dure stroom"),
     "plaag": ("Groep 5 - Plaagdetectie", "RV en risicoscore -> nevelinstallatie"),
     "watergift": ("Kasdata watergift", "gift per m2 per dag -> water uit de silo"),
+    "groep6": ("Groep 6 - Waterdienst", "bassin en silo van groep 6, ter vergelijking in /data en /groep6"),
 }
-KOPPEL_INTERVAL = {"energie": 30, "plaag": 30, "watergift": 120}  # seconden
+KOPPEL_INTERVAL = {"energie": 30, "plaag": 30, "watergift": 120, "groep6": 15}  # seconden
 KOPPEL_TIMEOUT = 8
 KOPPEL_MAX_BYTES = 1_000_000
-KOPPEL_GELDIG = {"energie": 180, "plaag": 180, "watergift": 900}  # daarna reserve
+KOPPEL_GELDIG = {"energie": 180, "plaag": 180, "watergift": 900, "groep6": 120}  # daarna reserve
+G6_STATUS = {"laag", "normaal", "hoog", "vol", "te laag", "te hoog", "kritiek", "leeg"}
+G6_POMP = {"aan", "uit", "storing"}
 
 _lock = threading.RLock()
 _berichten = deque(maxlen=50)
@@ -268,6 +272,42 @@ class Koppelingen:
             with _lock:
                 self._registreer("watergift", False, type(e).__name__)
 
+    def _haal_groep6(self):
+        try:
+            d = haal_json(f"{self.staat['groep6']['url']}/status")
+            b = d.get("bassin") if isinstance(d, dict) and isinstance(d.get("bassin"), dict) else None
+            s = d.get("silo") if isinstance(d, dict) and isinstance(d.get("silo"), dict) else None
+            if b is None or s is None:
+                raise ValueError("geen bassin/silo")
+            bp = getal(b.get("procent"), 0, 100)
+            sp = getal(s.get("procent"), 0, 100)
+            if bp is None or sp is None:
+                raise ValueError("geen procenten")
+            status = b.get("status") if b.get("status") in G6_STATUS else None
+            pomp = s.get("pomp") if s.get("pomp") in G6_POMP else None
+            with _lock:
+                self._registreer("groep6", True, waarden={
+                    "bassin_procent": bp,
+                    "bassin_inhoud_m3": getal(b.get("inhoud_m3"), 0, 1e6),
+                    "bassin_capaciteit_m3": getal(b.get("max_inhoud_m3"), 0, 1e6),
+                    "bassin_peil_cm": getal(b.get("peil_cm"), 0, 10000),
+                    "bassin_status": status,
+                    "laatste_neerslag_mm": getal(b.get("laatste_neerslag_mm"), 0, 500),
+                    "silo_procent": sp,
+                    "silo_inhoud_m3": getal(s.get("inhoud_m3"), 0, 1e6),
+                    "silo_capaciteit_m3": getal(s.get("capaciteit_m3"), 0, 1e6),
+                    "silo_pomp": pomp,
+                })
+        except Exception as e:
+            with _lock:
+                self._registreer("groep6", False, type(e).__name__)
+
+    def groep6(self):
+        if not self.vers("groep6"):
+            return None
+        return {"dienst": "Groep 6 - Waterdienst", "url": self.staat["groep6"]["url"],
+                "opgehaald": self.staat["groep6"]["laatste_succes"], **self.staat["groep6"]["waarden"]}
+
     def lus(self, sim):
         """Achtergrondthread: haalt de data van de andere groepen op (nooit onder het slot)."""
         while True:
@@ -280,7 +320,7 @@ class Koppelingen:
                     if wd not in self.weer_dagen and nu - self.weer_poging.get(wd, -1e9) > 60:
                         self._haal_weerdag(wd)
             for naam, functie in (("energie", self._haal_energie), ("plaag", self._haal_plaag),
-                                  ("watergift", self._haal_watergift)):
+                                  ("watergift", self._haal_watergift), ("groep6", self._haal_groep6)):
                 if self.staat[naam]["aan"] and nu >= self.volgende[naam]:
                     self.volgende[naam] = nu + KOPPEL_INTERVAL[naam]
                     functie()
@@ -677,6 +717,7 @@ class Simulatie:
             "osmose": self.osmose(),
             "nevel": self.nevel(),
             "meldingen": self.meldingen(),
+            "groep6_waterdienst": KOP.groep6(),
             "koppelingen": {k: v["bron_nu"] for k, v in KOP.overzicht().items()},
         }
 
@@ -786,6 +827,7 @@ class Handler(BaseHTTPRequestHandler):
                         "GET /nevel": "nevelinstallatie (gestuurd door plaagdetectie)",
                         "GET /weerbericht": "regen nu, komende 24 uur en 3 dagen (Weertomaat of eigen)",
                         "GET /koppelingen": "status van de koppelingen met de andere groepen",
+                        "GET /groep6": "bassin en silo van groep 6 (waterdienst) naast die van ons",
                         "GET /meldingen": "actieve meldingen + laatste gebeurtenissen",
                         "GET /status": "korte samenvatting",
                         "GET /instellingen": "huidige grenzen bassin",
@@ -807,6 +849,15 @@ class Handler(BaseHTTPRequestHandler):
                 body = {"groep": GROEP, "simulatie_tijd": simtijd, **SIM.nevel()}
             elif pad == "/weerbericht":
                 body = {"groep": GROEP, "simulatie_tijd": simtijd, "nu": SIM.weer(), **SIM.weerbericht()}
+            elif pad == "/groep6":
+                g6 = KOP.groep6()
+                body = {"groep": GROEP, "groep6_waterdienst": g6,
+                        "vergelijking": None if g6 is None else {
+                            "bassin_procent": {"wij": round(SIM.bassin_m3 / BASSIN_CAP_M3 * 100, 1), "groep6": g6["bassin_procent"]},
+                            "silo_procent": {"wij": round(SIM.silo_m3 / SILO_CAP_M3 * 100, 1), "groep6": g6["silo_procent"]},
+                            "pomp": {"wij": "aan" if SIM.pomp_aan else "uit", "groep6": g6["silo_pomp"]},
+                        },
+                        "toelichting": "Data van groep 6 ter vergelijking; onze eigen simulatie blijft leidend."}
             elif pad == "/koppelingen":
                 body = {"groep": GROEP, "tijdstip": nu_iso(),
                         "uitleg": "Van andere groepen nemen we alleen getallen over; bij uitval gebruiken we een eigen reserve.",
