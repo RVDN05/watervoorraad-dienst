@@ -17,6 +17,21 @@ Berichten worden alleen gelezen en beantwoord, nooit uitgevoerd.
   Elk antwoord bevat `meting_nr`, `meetmoment`, `interval_seconden` en `volgende_meting_over_seconden`,
   zodat een verzamelapp weet wanneer hij weer moet ophalen.
 
+## Koppelingen met de andere groepen
+
+Van andere diensten nemen we **alleen getallen** over; is een dienst onbereikbaar, dan gebruiken we een eigen reserve.
+Status: `GET /koppelingen`. Adressen zijn in te stellen met omgevingsvariabelen (leeg = koppeling uit):
+
+| Variabele | Dienst | Gebruik |
+|-----------|--------|---------|
+| `WEER_URL` | Weertomaat | neerslag per uur (`/api/weer/dag`) -> regen in het bassin; vorstwaarschuwing -> melding |
+| `ENERGIE_URL` | Groep 4 Energie | stroomprijs (`/api/stroomprijs`) -> osmosepomp wacht boven 120 EUR/MWh zolang de silo boven 50% zit |
+| `PLAAG_URL` | Groep 5 Plaagdetectie | RV + risicoscore (`/data`) -> nevelinstallatie (300 l/uur osmosewater) bij RV < 65% en risico >= 50 |
+| `WATERGIFT_URL` | Kasdata watergift | gift L/m2 per dag (`/api/dagoverzicht`) x 1 ha -> water uit de silo |
+
+Weertomaat heeft data van 1 jan 2026 tot een week vooruit; loopt de simulatie verder, dan speelt hij het jaar opnieuw af.
+Zakt het bassin onder 15%, dan vult de **suppletie** (leidingwater, 8 m3/uur) bij tot 30%.
+
 ## Starten
 
 ```
@@ -45,6 +60,8 @@ Let op: een gratis Render-dienst slaapt na ±15 minuten zonder bezoek. De eerste
 | GET     | `/bassin`       | watermeter bassin + grenzen + melding |
 | GET     | `/silo`         | silo in m3 en %, melding laag/hoog |
 | GET     | `/osmose`       | pompstatus, reden, liters vandaag/totaal |
+| GET     | `/nevel`        | nevelinstallatie: aan/uit, reden, liters |
+| GET     | `/koppelingen`  | status per gekoppelde dienst (ok/fout, extern of reserve) |
 | GET     | `/weerbericht`  | fictief weerbericht: regen nu, komende 24 uur, komende 3 dagen |
 | GET     | `/meldingen`    | actieve meldingen + laatste gebeurtenissen |
 | GET     | `/status`       | korte samenvatting |
