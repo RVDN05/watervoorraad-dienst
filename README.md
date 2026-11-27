@@ -57,7 +57,8 @@ Let op: een gratis Render-dienst slaapt na ±15 minuten zonder bezoek. De eerste
 
 | Methode | Adres           | Wat |
 |---------|-----------------|-----|
-| GET     | `/`             | overzicht van de adressen |
+| GET     | `/` of `/dashboard` | **visueel dashboard** in de browser (apps krijgen op `/` gewoon JSON; `/?format=json` forceert JSON) |
+| GET     | `/historie`     | laatste 288 metingen (24 simulatie-uren) voor grafieken |
 | GET     | `/data`         | alles: weer, bassin, silo, osmose, meldingen |
 | GET     | `/bassin`       | watermeter bassin + grenzen + melding |
 | GET     | `/silo`         | silo in m3 en %, melding laag/hoog |

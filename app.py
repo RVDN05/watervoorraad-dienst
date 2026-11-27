@@ -35,7 +35,9 @@ import urllib.request
 from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+
+from dashboard import DASHBOARD_HTML
 
 try:
     from zoneinfo import ZoneInfo
@@ -105,6 +107,7 @@ G6_POMP = {"aan", "uit", "storing"}
 _lock = threading.RLock()
 _berichten = deque(maxlen=50)
 _gebeurtenissen = deque(maxlen=100)
+_historie = deque(maxlen=288)  # 24 simulatie-uren bij 5 minuten per meting
 
 
 def nu_dt():
@@ -771,6 +774,10 @@ class Simulatie:
         self.meting_nr += 1
         self.meetmoment = nu_iso()
         self.meet_mono = time.monotonic()
+        _historie.append({"t": self.sim_tijd.isoformat(timespec="minutes"),
+                          "b": round(self.bassin_m3 / BASSIN_CAP_M3 * 100, 1),
+                          "s": round(self.silo_m3 / SILO_CAP_M3 * 100, 1),
+                          "r": self.regen_mm_per_uur, "p": 1 if self.pomp_aan else 0})
 
     def meting(self):
         over = MEET_INTERVAL - (time.monotonic() - self.meet_mono)
@@ -847,6 +854,17 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("verwacht een JSON-object")
         return inhoud
 
+    def _stuur_html(self, html):
+        raw = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(raw)
+
     def do_OPTIONS(self):
         self._stuur(200, {})
 
@@ -854,7 +872,11 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
-        pad = urlparse(self.path).path.rstrip("/") or "/"
+        url = urlparse(self.path)
+        pad = url.path.rstrip("/") or "/"
+        wil_json = parse_qs(url.query).get("format", [""])[0] == "json"
+        if pad == "/dashboard" or (pad == "/" and not wil_json and "text/html" in (self.headers.get("Accept") or "")):
+            return self._stuur_html(DASHBOARD_HTML)
         with _lock:
             simtijd = SIM.sim_tijd.isoformat(timespec="minutes")
             if pad == "/":
@@ -864,6 +886,8 @@ class Handler(BaseHTTPRequestHandler):
                     "simulatie_snelheid": f"1 echte minuut = {SIM_SNELHEID:g} simulatieminuten",
                     "nieuwe_meting": f"elke {MEET_INTERVAL} seconden",
                     "endpoints": {
+                        "GET /dashboard": "visueel dashboard (ook op / in een browser)",
+                        "GET /historie": "laatste 288 metingen (24 simulatie-uren) voor grafieken",
                         "GET /data": "alles: weer, bassin, silo, osmose, nevel, meldingen",
                         "GET /bassin": "watermeter regenwaterbassin + instelbare grenzen + suppletie",
                         "GET /silo": "voorraadsilo osmosewater (m3 en %)",
@@ -893,6 +917,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = {"groep": GROEP, "simulatie_tijd": simtijd, **SIM.nevel()}
             elif pad == "/weerbericht":
                 body = {"groep": GROEP, "simulatie_tijd": simtijd, "nu": SIM.weer(), **SIM.weerbericht()}
+            elif pad == "/historie":
+                body = {"groep": GROEP, "uitleg": "t = simulatietijd, b = bassin %, s = silo %, r = regen mm/u, p = pomp aan (1) of uit (0)",
+                        "aantal": len(_historie), "metingen": list(_historie)}
             elif pad == "/groep6":
                 g6 = KOP.groep6()
                 body = {"groep": GROEP, "groep6_waterdienst": g6,
